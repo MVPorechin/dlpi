@@ -37,7 +37,6 @@ CREATE TABLE IF NOT EXISTS jobs (
     expires_at      TEXT                        -- когда файл будет удалён
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs (status);
-CREATE INDEX IF NOT EXISTS idx_jobs_expires ON jobs (status, expires_at);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
