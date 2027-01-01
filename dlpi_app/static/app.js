@@ -203,6 +203,78 @@ $("#updateBtn").addEventListener("click", async () => {
   }
 });
 
+// ---------------------------------------------------------------- настройки хранения
+
+let settingsLoaded = false;
+
+async function loadSettings() {
+  const data = await api("/api/settings");
+  const disks = data.disks || [];
+
+  const diskButtons = disks
+    .map((d) => {
+      const note = d.mounted ? (d.writable ? "запись есть" : "только чтение") : "не смонтирован";
+      return (
+        `<button class="btn small disk-btn" data-disk="${esc(d.path)}/downloads" ` +
+        `${d.mounted ? "" : "disabled"} title="${esc(d.device)} · ${esc(d.fstype)}">` +
+        `${esc(d.path)}/downloads <span class="muted">(${note})</span></button>`
+      );
+    })
+    .join("");
+
+  $("#settingsBody").innerHTML = `
+    <div class="settings-row">
+      <span>Сейчас: <code>${esc(data.download_dir)}</code></span>
+      <span class="muted">${esc(data.download_dir_source)}</span>
+    </div>
+    ${
+      disks.length
+        ? `<div class="muted settings-label">Диски из fstab (нажмите, чтобы подставить путь):</div>
+           <div class="row disk-row">${diskButtons}</div>`
+        : `<div class="muted settings-label">Дисков в /mnt не найдено — укажите путь вручную.</div>`
+    }
+    <div class="row">
+      <input type="text" id="dirInput" value="${esc(data.download_dir)}" spellcheck="false">
+      <button class="btn primary small" id="saveDirBtn">Сохранить</button>
+    </div>
+    <div id="settingsError" class="error-text hidden"></div>
+  `;
+
+  $("#settingsBody").querySelectorAll(".disk-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("#dirInput").value = btn.dataset.disk;
+    });
+  });
+
+  $("#saveDirBtn").addEventListener("click", async () => {
+    const errEl = $("#settingsError");
+    errEl.classList.add("hidden");
+    try {
+      await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ download_dir: $("#dirInput").value.trim() }),
+      });
+      await loadSettings();
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.classList.remove("hidden");
+    }
+  });
+}
+
+$("#settingsBox").addEventListener("toggle", async () => {
+  if ($("#settingsBox").open && !settingsLoaded) {
+    settingsLoaded = true;
+    try {
+      await loadSettings();
+    } catch (e) {
+      $("#settingsBody").innerHTML =
+        `<div class="error-text">${esc(e.message)}</div>`;
+      settingsLoaded = false;
+    }
+  }
+});
+
 // ---------------------------------------------------------------- старт
 
 updateFormVisibility();

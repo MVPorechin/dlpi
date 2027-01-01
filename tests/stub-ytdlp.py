@@ -17,6 +17,12 @@ import zlib
 
 def main():
     argv = sys.argv[1:]
+
+    # yt-dlp --version: просто версия, без симуляции загрузки
+    if "--version" in argv:
+        print("2025.01.01 (stub)")
+        sys.exit(0)
+
     url = argv[-1] if argv and not argv[-1].startswith("-") else ""
 
     dest_dir = "."

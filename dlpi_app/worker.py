@@ -9,30 +9,61 @@ yt-dlp вызывается с --newline, кастомным --progress-template
   DLFILE|<путь>    — итоговый файл (after_move)
 """
 
+from __future__ import annotations
+
 import atexit
 import os
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
+from typing import Any
+
+# Тип записи задачи из БД.
+Job = dict[str, Any]
+
+# Состояние выполнения одной задачи, собираемое по выводу yt-dlp.
+JobState = dict[str, Any]
 
 
 class Worker:
-    def __init__(self, db, cfg):
+    """Фоновый поток, который поочерёдно выполняет задачи очереди."""
+
+    # Маркеры этапов yt-dlp → человекочитаемое описание для UI.
+    _STAGE_MARKERS: tuple[tuple[str, str], ...] = (
+        ("[Merger]", "склейка видео и звука…"),
+        ("[ExtractAudio]", "обработка аудио…"),
+        ("[Metadata]", "запись метаданных…"),
+        ("[EmbedThumbnail]", "вставка обложки…"),
+        ("[Xattr Metadata]", "обработка…"),
+        ("[VideoRemuxer]", "переупаковка…"),
+        ("[FFmpegMetadata]", "запись метаданных…"),
+    )
+
+    def __init__(self, db: Any, cfg: dict[str, Any]) -> None:
+        """Создаёт воркер (поток ещё не запущен).
+
+        Args:
+            db: Экземпляр Database для чтения очереди и записи статусов.
+            cfg: Словарь конфигурации (тот же объект, что в app.config,
+                поэтому изменения download_dir через веб применяются
+                сразу — воркер читает его при старте каждой задачи).
+        """
         self.db = db
         self.cfg = cfg
         # in-memory прогресс для UI: job_id -> {percent, speed, eta, stage}
-        self.progress = {}
-        self._current = None  # (job_id, Popen)
+        self.progress: dict[int, dict[str, Any]] = {}
+        self._current: tuple[int, subprocess.Popen] | None = None
         self._cancel_requested = threading.Event()
         self._started = False
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------ запуск
 
-    def start(self):
-        """Запускает поток воркера (идемпотентно)."""
+    def start(self) -> None:
+        """Запускает поток воркера. Повторные вызовы игнорируются."""
         with self._lock:
             if self._started:
                 return
@@ -41,13 +72,19 @@ class Worker:
         t.start()
         atexit.register(self._shutdown)
 
-    def _shutdown(self):
-        """При остановке сервиса убиваем текущий процесс yt-dlp."""
+    def _shutdown(self) -> None:
+        """При остановке сервиса убивает текущий процесс yt-dlp."""
         self._cancel_requested.set()
         if self._current:
             self._kill_proc(self._current[1])
 
-    def _kill_proc(self, proc):
+    def _kill_proc(self, proc: subprocess.Popen) -> None:
+        """Останавливает процесс yt-dlp: сначала мягко, затем жёстко.
+
+        Args:
+            proc: Запущенный процесс yt-dlp (создан с start_new_session,
+                поэтому убивается вся группа процессов).
+        """
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError):
@@ -66,7 +103,12 @@ class Worker:
                 except Exception:
                     pass
 
-    def _loop(self):
+    def _loop(self) -> None:
+        """Основной цикл: берёт задачи из очереди по одной, без пауз.
+
+        Исключения внутри выполнения задачи не роняют воркер: задача
+        помечается ошибкой, цикл продолжается.
+        """
         while True:
             job = self.db.next_queued_job()
             if job is None:
@@ -80,18 +122,33 @@ class Worker:
 
     # ------------------------------------------------------------ команда
 
-    def _yt_dlp_bin(self):
+    def _yt_dlp_bin(self) -> str:
+        """Определяет путь к бинарнику yt-dlp.
+
+        Returns:
+            Путь из конфига (yt_dlp_path), иначе yt-dlp из venv рядом
+            с текущим интерпретатором, иначе первый yt-dlp из PATH.
+        """
         path = self.cfg.get("yt_dlp_path")
         if path:
             return path
-        import sys
 
         local = os.path.join(os.path.dirname(sys.executable), "yt-dlp")
         if os.path.exists(local):
             return local
         return shutil.which("yt-dlp") or "yt-dlp"
 
-    def _build_command(self, job, dest_root):
+    def _build_command(self, job: Job, dest_root: str) -> list[str]:
+        """Собирает аргументы командной строки yt-dlp для задачи.
+
+        Args:
+            job: Запись задачи (mode, quality/audio_format, url).
+            dest_root: Каталог назначения (video/ или audio/). Шаблон
+                имени файла фиксирован: <название> [<id>].<расширение>.
+
+        Returns:
+            Список аргументов для subprocess.Popen (без shell).
+        """
         cfg = self.cfg
         url = job["url"]
         cmd = [
@@ -143,7 +200,16 @@ class Worker:
     # ------------------------------------------------------------ парсинг
 
     @staticmethod
-    def _parse_progress(value):
+    def _parse_progress(value: Any) -> float | None:
+        """Преобразует поле прогресса из вывода yt-dlp в число.
+
+        Args:
+            value: Строка из DLPROG-строки; может быть None, "", "None"
+                или "NA", если yt-dlp ещё не знает значение.
+
+        Returns:
+            Число (байты/секунды) или None, если значение не число.
+        """
         if value in (None, "", "None", "NA"):
             return None
         try:
@@ -151,18 +217,19 @@ class Worker:
         except ValueError:
             return None
 
-    _STAGE_MARKERS = (
-        ("[Merger]", "склейка видео и звука…"),
-        ("[ExtractAudio]", "обработка аудио…"),
-        ("[Metadata]", "запись метаданных…"),
-        ("[EmbedThumbnail]", "вставка обложки…"),
-        ("[Xattr Metadata]", "обработка…"),
-        ("[VideoRemuxer]", "переупаковка…"),
-        ("[FFmpegMetadata]", "запись метаданных…"),
-    )
+    def _read_output(self, job_id: int, proc: subprocess.Popen, state: JobState) -> None:
+        """Читает объединённый stdout+stderr процесса, обновляет состояние.
 
-    def _read_output(self, job_id, proc, state):
-        """Читает объединённый stdout+stderr, обновляет state/progress/БД."""
+        Парсит служебные строки (DLID|, DLTITLE|, DLPROG|, DLFILE|,
+        ERROR:), определяет этапы по маркерам ffmpeg и не чаще раза
+        в 5 секунд сохраняет прогресс в БД.
+
+        Args:
+            job_id: Идентификатор задачи (ключ в self.progress и БД).
+            proc: Процесс yt-dlp с подключённым stdout.
+            state: Словарь состояния задачи; дополняется ключами
+                title, video_id, filepath, error.
+        """
         last_db_flush = 0.0
         for line in proc.stdout:
             line = line.rstrip("\n")
@@ -180,7 +247,10 @@ class Worker:
                     percent = min(99.9, downloaded / total * 100)
                 prog = self.progress.get(job_id, {})
                 prog.update(
-                    percent=percent, speed=speed, eta=eta, stage=prog.get("stage") or "скачивание…"
+                    percent=percent,
+                    speed=speed,
+                    eta=eta,
+                    stage=prog.get("stage") or "скачивание…",
                 )
                 self.progress[job_id] = prog
 
@@ -216,12 +286,29 @@ class Worker:
 
     # ------------------------------------------------------------ выполнение
 
-    def _dest_root(self, job):
+    def _dest_root(self, job: Job) -> str:
+        """Каталог назначения для задачи: <download_dir>/video или /audio.
+
+        Args:
+            job: Запись задачи (используется только поле mode).
+
+        Returns:
+            Абсолютный путь к подкаталогу загрузок.
+        """
         sub = "video" if job["mode"] == "video" else "audio"
         return os.path.join(self.cfg["download_dir"], sub)
 
-    def _cleanup_partials(self, job, dest_root):
-        """Удаляет недокачанные файлы текущего/предыдущего запуска задачи."""
+    def _cleanup_partials(self, job: Job, dest_root: str) -> None:
+        """Удаляет недокачанные файлы текущего/предыдущего запуска задачи.
+
+        Ищутся файлы с меткой ``[<video_id>]`` в имени. Файлы старше
+        started_at более чем на 5 минут не трогаются (это остатки
+        другого, давнего запуска).
+
+        Args:
+            job: Запись задачи (нужны video_id и started_at).
+            dest_root: Каталог, в котором искать остатки.
+        """
         video_id = job.get("video_id")
         if not video_id or not os.path.isdir(dest_root):
             return
@@ -247,8 +334,16 @@ class Worker:
             except OSError:
                 pass
 
-    def _find_result_file(self, dest_root, video_id):
-        """Запасной поиск итогового файла по id, если не получили DLFILE."""
+    def _find_result_file(self, dest_root: str, video_id: str | None) -> str | None:
+        """Запасной поиск итогового файла по id, если не получили DLFILE.
+
+        Args:
+            dest_root: Каталог, в котором искать.
+            video_id: Идентификатор видео (метка в имени файла).
+
+        Returns:
+            Путь к самому свежему подходящему файлу с этой меткой или None.
+        """
         if not video_id or not os.path.isdir(dest_root):
             return None
         tag = f"[{video_id}]"
@@ -261,7 +356,15 @@ class Worker:
             return None
         return max(candidates, key=os.path.getmtime)
 
-    def _execute(self, job):
+    def _execute(self, job: Job) -> None:
+        """Выполняет одну задачу целиком: от запуска yt-dlp до итога.
+
+        Args:
+            job: Запись задачи в статусе queued.
+
+        Итог отражается в БД: done (файл найден), error (процесс упал
+        или файл не найден) либо cancelled (был запрошен отмена).
+        """
         job_id = job["id"]
         dest_root = self._dest_root(job)
         os.makedirs(dest_root, exist_ok=True)
@@ -280,7 +383,7 @@ class Worker:
         self._cleanup_partials(job, dest_root)
 
         cmd = self._build_command(job, dest_root)
-        state = {
+        state: JobState = {
             "title": job.get("title"),
             "video_id": job.get("video_id"),
             "filepath": None,
@@ -333,8 +436,17 @@ class Worker:
 
     # ------------------------------------------------------------ API
 
-    def request_cancel(self, job_id):
-        """Просит воркер отменить текущую задачу (или снять queued-задачу)."""
+    def request_cancel(self, job_id: int) -> bool:
+        """Просит воркер отменить текущую задачу (или снять queued-задачу).
+
+        Args:
+            job_id: Идентификатор задачи.
+
+        Returns:
+            True, если отмена принята (queued-задача снята сразу или
+            running-задача получила сигнал отмены), False — если задача
+            не найдена или её статус не позволяет отмену.
+        """
         job = self.db.get_job(job_id)
         if not job:
             return False

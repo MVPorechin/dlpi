@@ -177,3 +177,55 @@ def test_cannot_retry_or_delete_active(client):
     assert r.status_code == 409
     # отменяем, чтобы не мешать другим тестам
     client.post(f"/api/jobs/{job_id}/cancel")
+
+
+# ---------------------------------------------------------------- настройки
+
+
+def test_settings_get(client):
+    data = client.get("/api/settings").get_json()
+    assert data["download_dir"]
+    assert data["download_dir_source"]
+    assert isinstance(data["disks"], list)
+    assert data["auth_enabled"] is False
+
+
+def test_settings_invalid_path_rejected(client):
+    r = client.post("/api/settings", json={"download_dir": "relative/path"})
+    assert r.status_code == 400
+    assert "error" in r.get_json()
+
+    r = client.post("/api/settings", json={"download_dir": "/no-such-root-xyz/downloads"})
+    assert r.status_code == 400
+
+
+def test_settings_change_applies_and_persists(client, tmp_path):
+    """Смена каталога через веб: применяется сразу, живёт в БД,
+    новые задачи падают в новый каталог."""
+    original = client.application.config["DLPI_CFG"]["download_dir"]
+    new_dir = str(tmp_path / "changed-downloads")
+
+    r = client.post("/api/settings", json={"download_dir": new_dir})
+    assert r.status_code == 200
+    assert client.application.config["DLPI_CFG"]["download_dir"] == new_dir
+
+    # сохраняется в БД (переживёт перезапуск сервиса)
+    db = client.application.config["DLPI_DB"]
+    assert db.get_setting("download_dir") == new_dir
+    # подпапки созданы
+    assert os.path.isdir(os.path.join(new_dir, "video"))
+    assert os.path.isdir(os.path.join(new_dir, "audio"))
+
+    # новая задача скачивается уже в новый каталог
+    r = client.post(
+        "/api/jobs",
+        json={"url": "https://youtube.com/watch?v=setdir1", "mode": "video"},
+    )
+    job_id = r.get_json()["id"]
+    data = _wait_for(client, job_id, {"done", "error"})
+    assert data["status"] == "done", data["error"]
+    assert os.path.isfile(os.path.join(new_dir, "video", data["filename"]))
+
+    # возвращаем обратно, чтобы не влиять на другие проверки
+    client.post("/api/settings", json={"download_dir": original})
+    assert client.application.config["DLPI_CFG"]["download_dir"] == original

@@ -1,14 +1,19 @@
 """SQLite-хранилище очереди и история задач.
 
 Класс Database вместо глобального состояния — чтобы тесты могли
-создавать независимые экземпляры с разной базой.
+создавать независимые экземпляры с разной базой. Все запросы сериализуются
+через threading.Lock (воркер и потоки Flask работают параллельно).
 """
+
+from __future__ import annotations
 
 import os
 import sqlite3
 import threading
 import time
+from typing import Any
 
+# Схема базы: задачи и настройки. Применяется идемпотентно (IF NOT EXISTS).
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -29,24 +34,52 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs (status);
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
+# Тип записи задачи/настройки как её отдаёт БД.
+Job = dict[str, Any]
 
-def _now():
+
+def _now() -> str:
+    """Текущее время в формате, совместимом со всеми запросами БД.
+
+    Returns:
+        Строка вида ``2026-01-01 12:34:56`` (локальное время).
+    """
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 class Database:
-    def __init__(self, path):
+    """Очередь задач и настройки DLPI в одном SQLite-файле (режим WAL)."""
+
+    def __init__(self, path: str) -> None:
+        """Создаёт объект хранилища (файл ещё не создаётся).
+
+        Args:
+            path: Путь к файлу базы данных. Директория будет создана
+                при вызове init().
+        """
         self.path = path
         self._lock = threading.Lock()
 
-    def init(self):
+    def init(self) -> None:
+        """Создаёт директорию базы и применяет схему (идемпотентно)."""
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with self._lock, self._conn() as conn:
             conn.executescript(SCHEMA)
 
-    def _conn(self):
+    def _conn(self) -> sqlite3.Connection:
+        """Открывает новое соединение с базой.
+
+        Returns:
+            Соединение с включённым WAL и строками как dict-подобными
+            объектами (sqlite3.Row). Вызывающий код закрывает соединение
+            через ``with``.
+        """
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
@@ -54,35 +87,78 @@ class Database:
 
     # ------------------------------------------------------------ создание
 
-    def create_job(self, url, mode, quality, audio_format):
+    def create_job(self, url: str, mode: str, quality: str | None, audio_format: str | None) -> int:
+        """Добавляет новую задачу в очередь.
+
+        Args:
+            url: Ссылка на видео/аудио.
+            mode: Режим загрузки: ``video`` или ``audio``.
+            quality: Качество видео (``480``/``720``/``1080``/``best``)
+                или None для аудиозадач.
+            audio_format: Формат аудио (``mp3``/``best``) или None
+                для видеозадач.
+
+        Returns:
+            id созданной задачи.
+        """
         with self._lock, self._conn() as conn:
             cur = conn.execute(
                 "INSERT INTO jobs (url, mode, quality, audio_format, status, created_at)"
                 " VALUES (?, ?, ?, ?, 'queued', ?)",
                 (url, mode, quality, audio_format, _now()),
             )
-            return cur.lastrowid
+            return int(cur.lastrowid)
 
     # ------------------------------------------------------------ чтение
 
-    def next_queued_job(self):
+    def next_queued_job(self) -> Job | None:
+        """Возвращает первую задачу в очереди (самую старую).
+
+        Returns:
+            Запись задачи или None, если очередь пуста.
+        """
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT * FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1"
             ).fetchone()
             return dict(row) if row else None
 
-    def get_job(self, job_id):
+    def get_job(self, job_id: int) -> Job | None:
+        """Возвращает задачу по id.
+
+        Args:
+            job_id: Идентификатор задачи.
+
+        Returns:
+            Запись задачи или None, если задача не найдена.
+        """
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             return dict(row) if row else None
 
-    def list_jobs(self, limit=200):
+    def list_jobs(self, limit: int = 200) -> list[Job]:
+        """Возвращает список задач от новых к старым.
+
+        Args:
+            limit: Максимум задач в ответе.
+
+        Returns:
+            Список записей задач (не более limit, по убыванию id).
+        """
         with self._conn() as conn:
             rows = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) for r in rows]
 
-    def has_active_url(self, url):
+    def has_active_url(self, url: str) -> bool:
+        """Проверяет, есть ли уже активная задача с такой ссылкой.
+
+        Args:
+            url: Ссылка для проверки.
+
+        Returns:
+            True, если ссылка уже в очереди или скачивается
+            (статус queued/running).
+        """
         with self._conn() as conn:
             row = conn.execute(
                 "SELECT 1 FROM jobs WHERE url=? AND status IN ('queued','running') LIMIT 1",
@@ -90,14 +166,24 @@ class Database:
             ).fetchone()
             return row is not None
 
-    def counts(self):
+    def counts(self) -> dict[str, int]:
+        """Считает задачи по статусам.
+
+        Returns:
+            Словарь «статус → количество», например ``{"done": 5}``.
+        """
         with self._conn() as conn:
             rows = conn.execute("SELECT status, COUNT(*) AS n FROM jobs GROUP BY status").fetchall()
             return {r["status"]: r["n"] for r in rows}
 
     # ------------------------------------------------------------ статусы
 
-    def mark_running(self, job_id):
+    def mark_running(self, job_id: int) -> None:
+        """Переводит задачу в статус running и сбрасывает старый прогресс.
+
+        Args:
+            job_id: Идентификатор задачи.
+        """
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET status='running', started_at=?, progress=0, stage='', "
@@ -105,21 +191,43 @@ class Database:
                 (_now(), job_id),
             )
 
-    def update_progress(self, job_id, progress, stage):
+    def update_progress(self, job_id: int, progress: float, stage: str) -> None:
+        """Сохраняет текущий прогресс загрузки задачи.
+
+        Args:
+            job_id: Идентификатор задачи.
+            progress: Прогресс в процентах (0–100).
+            stage: Текстовое описание текущего этапа.
+        """
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET progress=?, stage=? WHERE id=?",
                 (progress, stage, job_id),
             )
 
-    def set_video_meta(self, job_id, title, video_id):
+    def set_video_meta(self, job_id: int, title: str | None, video_id: str | None) -> None:
+        """Сохраняет название и id видео, полученные от yt-dlp.
+
+        Args:
+            job_id: Идентификатор задачи.
+            title: Название видео (может быть None).
+            video_id: Идентификатор видео на сайте (может быть None).
+        """
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET title=?, video_id=? WHERE id=?",
                 (title, video_id, job_id),
             )
 
-    def mark_done(self, job_id, title, filepath, filesize):
+    def mark_done(self, job_id: int, title: str, filepath: str, filesize: int) -> None:
+        """Помечает задачу успешно завершённой.
+
+        Args:
+            job_id: Идентификатор задачи.
+            title: Итоговое название.
+            filepath: Абсолютный путь к готовому файлу.
+            filesize: Размер файла в байтах.
+        """
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET status='done', title=?, filepath=?, filesize=?, "
@@ -127,21 +235,40 @@ class Database:
                 (title, filepath, filesize, _now(), job_id),
             )
 
-    def mark_error(self, job_id, error):
+    def mark_error(self, job_id: int, error: str) -> None:
+        """Помечает задачу ошибкой.
+
+        Args:
+            job_id: Идентификатор задачи.
+            error: Текст ошибки (обрезается до 2000 символов).
+        """
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET status='error', error=?, finished_at=? WHERE id=?",
                 (error[:2000], _now(), job_id),
             )
 
-    def mark_cancelled(self, job_id):
+    def mark_cancelled(self, job_id: int) -> None:
+        """Помечает задачу отменённой.
+
+        Args:
+            job_id: Идентификатор задачи.
+        """
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET status='cancelled', error=NULL, finished_at=? WHERE id=?",
                 (_now(), job_id),
             )
 
-    def requeue(self, job_id):
+    def requeue(self, job_id: int) -> None:
+        """Возвращает задачу в очередь для повтора.
+
+        Повтор возможен только для задач в статусах error/cancelled;
+        остальные статусы игнорируются (см. SQL WHERE).
+
+        Args:
+            job_id: Идентификатор задачи.
+        """
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET status='queued', progress=0, stage='', error=NULL, "
@@ -150,11 +277,49 @@ class Database:
                 (job_id,),
             )
 
-    def delete_job(self, job_id):
+    def delete_job(self, job_id: int) -> None:
+        """Удаляет запись задачи из базы (файл удаляется вызывающим кодом).
+
+        Args:
+            job_id: Идентификатор задачи.
+        """
         with self._lock, self._conn() as conn:
             conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
 
-    def requeue_running_on_startup(self):
-        """Задачи, прерванные перезапуском, возвращаются в очередь."""
+    def requeue_running_on_startup(self) -> None:
+        """Возвращает в очередь задачи, прерванные перезапуском сервиса.
+
+        Вызывается один раз при старте приложения: всё, что было в
+        статусе running, снова ставится в queued.
+        """
         with self._lock, self._conn() as conn:
             conn.execute("UPDATE jobs SET status='queued', started_at=NULL WHERE status='running'")
+
+    # ------------------------------------------------------------ настройки
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        """Читает настройку, сохранённую через веб-интерфейс.
+
+        Args:
+            key: Ключ настройки (например ``download_dir``).
+            default: Значение по умолчанию, если настройка не задана.
+
+        Returns:
+            Значение настройки или default.
+        """
+        with self._conn() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+            return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Сохраняет настройку (заменяет предыдущее значение).
+
+        Args:
+            key: Ключ настройки.
+            value: Значение (приводится к строке).
+        """
+        with self._lock, self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                (key, str(value)),
+            )

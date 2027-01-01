@@ -1,4 +1,8 @@
-"""Точка входа для gunicorn: gunicorn -c gunicorn.conf.py wsgi:app"""
+"""Точка входа для gunicorn.
+
+Запуск: ``gunicorn -c gunicorn.conf.py wsgi:app``.
+Используется systemd-юнитом dlpi.service.
+"""
 
 from dlpi_app import create_app
 

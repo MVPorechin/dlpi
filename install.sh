@@ -40,8 +40,27 @@ echo "==> 5/6 Конфигурация $CONFIG_FILE"
 if [ -f "$CONFIG_FILE" ]; then
     echo "  конфиг уже существует, пропускаю"
 else
-    read -rp "Куда скачивать файлы (USB-диск)? [/mnt/usb/downloads] " DOWNLOAD_DIR
-    DOWNLOAD_DIR="${DOWNLOAD_DIR:-/mnt/usb/downloads}"
+    # автопоиск записного диска в /mnt (как делает веб-интерфейс)
+    DETECTED_DIR="$(python3 - <<'PY'
+import os
+
+try:
+    with open("/proc/mounts", encoding="utf-8") as f:
+        for line in f:
+            fields = line.split()
+            if len(fields) < 3:
+                continue
+            mp = fields[1].replace("\\040", " ")
+            if mp.startswith("/mnt/") and os.access(mp, os.W_OK | os.X_OK):
+                print(os.path.join(mp, "downloads"))
+                break
+except OSError:
+    pass
+PY
+)"
+    DEFAULT_DOWNLOAD_DIR="${DETECTED_DIR:-/mnt/usb/downloads}"
+    read -rp "Куда скачивать файлы (USB-диск)? [$DEFAULT_DOWNLOAD_DIR] " DOWNLOAD_DIR
+    DOWNLOAD_DIR="${DOWNLOAD_DIR:-$DEFAULT_DOWNLOAD_DIR}"
     if [ ! -d "$(dirname "$DOWNLOAD_DIR")" ]; then
         echo "  ВНИМАНИЕ: родительского каталога $(dirname "$DOWNLOAD_DIR") нет —"
         echo "  возможно, диск не примонтирован. Каталог будет создан на SD-карте."

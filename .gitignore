@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 testdata/
+.idea/
 *.db
 *.db-wal
 *.db-shm
