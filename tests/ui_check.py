@@ -38,10 +38,11 @@ def main() -> int:
         print("OK: добавление задачи (message.success)")
 
         # 4. задача появилась и качается (stub yt-dlp): заголовок-заглушка,
-        #    затем статус «готово»
+        #    затем статус «готово» и срок хранения в истории
         page.wait_for_selector("text=Тестовое видео", timeout=15000)
         page.wait_for_selector(".ant-tag:has-text('готово')", timeout=30000)
-        print("OK: статус задачи обновился до «готово»")
+        page.wait_for_selector("text=/файл удалится через/", timeout=10000)
+        print("OK: статус задачи обновился до «готово», срок хранения виден")
 
         # 5. панель настроек открывается
         page.locator(".ant-collapse-header").click()

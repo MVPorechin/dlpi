@@ -11,34 +11,41 @@ import os
 import sqlite3
 import threading
 import time
+from datetime import datetime, timedelta
 from typing import Any
 
 # Схема базы: задачи и настройки. Применяется идемпотентно (IF NOT EXISTS).
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    url          TEXT NOT NULL,
-    mode         TEXT NOT NULL,              -- video | audio
-    quality      TEXT,                       -- 480 | 720 | 1080 | best (видео)
-    audio_format TEXT,                       -- mp3 | best   (аудио)
-    status       TEXT NOT NULL DEFAULT 'queued',
-    title        TEXT,
-    video_id     TEXT,
-    filepath     TEXT,
-    filesize     INTEGER,
-    error        TEXT,
-    progress     REAL NOT NULL DEFAULT 0,
-    stage        TEXT NOT NULL DEFAULT '',
-    created_at   TEXT NOT NULL,
-    started_at   TEXT,
-    finished_at  TEXT
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    url             TEXT NOT NULL,
+    mode            TEXT NOT NULL,              -- video | audio
+    quality         TEXT,                       -- 480 | 720 | 1080 | best (видео)
+    audio_format    TEXT,                       -- mp3 | best   (аудио)
+    status          TEXT NOT NULL DEFAULT 'queued',
+    title           TEXT,
+    video_id        TEXT,
+    filepath        TEXT,
+    filesize        INTEGER,
+    error           TEXT,
+    progress        REAL NOT NULL DEFAULT 0,
+    stage           TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    started_at      TEXT,
+    finished_at     TEXT,
+    retention_hours INTEGER,                    -- срок хранения файла, часов
+    expires_at      TEXT                        -- когда файл будет удалён
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs (status);
+CREATE INDEX IF NOT EXISTS idx_jobs_expires ON jobs (status, expires_at);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 """
+
+# Срок хранения по умолчанию, если не задан (часов).
+DEFAULT_RETENTION_HOURS = 24
 
 # Тип записи задачи/настройки как её отдаёт БД.
 Job = dict[str, Any]
@@ -51,6 +58,18 @@ def _now() -> str:
         Строка вида ``2026-01-01 12:34:56`` (локальное время).
     """
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _shift(hours: float) -> str:
+    """Время сейчас, сдвинутое на ``hours`` часов вперёд.
+
+    Args:
+        hours: Величина сдвига в часах (может быть дробной).
+
+    Returns:
+        Строка времени в том же формате, что и у _now().
+    """
+    return (datetime.now() + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 class Database:
@@ -67,10 +86,28 @@ class Database:
         self._lock = threading.Lock()
 
     def init(self) -> None:
-        """Создаёт директорию базы и применяет схему (идемпотентно)."""
+        """Создаёт директорию базы, применяет схему и мигрирует старые БД."""
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with self._lock, self._conn() as conn:
             conn.executescript(SCHEMA)
+            self._migrate(conn)
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        """Добавляет в существующую таблицу jobs новые колонки.
+
+        База на уже установленном сервисе создана старой схемой;
+        CREATE TABLE IF NOT EXISTS её не обновит, поэтому колонки
+        срока хранения добираются через ALTER TABLE (идемпотентно).
+
+        Args:
+            conn: Открытое соединение с базой.
+        """
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if "retention_hours" not in cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN retention_hours INTEGER")
+        if "expires_at" not in cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN expires_at TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_expires ON jobs (status, expires_at)")
 
     def _conn(self) -> sqlite3.Connection:
         """Открывает новое соединение с базой.
@@ -87,7 +124,14 @@ class Database:
 
     # ------------------------------------------------------------ создание
 
-    def create_job(self, url: str, mode: str, quality: str | None, audio_format: str | None) -> int:
+    def create_job(
+        self,
+        url: str,
+        mode: str,
+        quality: str | None,
+        audio_format: str | None,
+        retention_hours: int = DEFAULT_RETENTION_HOURS,
+    ) -> int:
         """Добавляет новую задачу в очередь.
 
         Args:
@@ -97,15 +141,18 @@ class Database:
                 или None для аудиозадач.
             audio_format: Формат аудио (``mp3``/``best``) или None
                 для видеозадач.
+            retention_hours: Сколько часов хранить готовый файл
+                (1–48); по истечении воркер удалит файл.
 
         Returns:
             id созданной задачи.
         """
         with self._lock, self._conn() as conn:
             cur = conn.execute(
-                "INSERT INTO jobs (url, mode, quality, audio_format, status, created_at)"
-                " VALUES (?, ?, ?, ?, 'queued', ?)",
-                (url, mode, quality, audio_format, _now()),
+                "INSERT INTO jobs (url, mode, quality, audio_format, status,"
+                " created_at, retention_hours)"
+                " VALUES (?, ?, ?, ?, 'queued', ?, ?)",
+                (url, mode, quality, audio_format, _now(), retention_hours),
             )
             return int(cur.lastrowid)
 
@@ -187,7 +234,7 @@ class Database:
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET status='running', started_at=?, progress=0, stage='', "
-                "error=NULL, filepath=NULL, filesize=NULL WHERE id=?",
+                "error=NULL, filepath=NULL, filesize=NULL, expires_at=NULL WHERE id=?",
                 (_now(), job_id),
             )
 
@@ -220,7 +267,11 @@ class Database:
             )
 
     def mark_done(self, job_id: int, title: str, filepath: str, filesize: int) -> None:
-        """Помечает задачу успешно завершённой.
+        """Помечает задачу успешно завершённой и назначает срок хранения.
+
+        Срок хранения (retention_hours) отсчитывается от момента
+        завершения: в expires_at записывается момент, когда файл
+        будет удалён воркером.
 
         Args:
             job_id: Идентификатор задачи.
@@ -229,11 +280,44 @@ class Database:
             filesize: Размер файла в байтах.
         """
         with self._lock, self._conn() as conn:
+            row = conn.execute(
+                "SELECT retention_hours FROM jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            hours = (row["retention_hours"] if row else None) or DEFAULT_RETENTION_HOURS
             conn.execute(
                 "UPDATE jobs SET status='done', title=?, filepath=?, filesize=?, "
-                "progress=100, stage='готово', error=NULL, finished_at=? WHERE id=?",
-                (title, filepath, filesize, _now(), job_id),
+                "progress=100, stage='готово', error=NULL, finished_at=?, expires_at=? "
+                "WHERE id=?",
+                (title, filepath, filesize, _now(), _shift(hours), job_id),
             )
+
+    def mark_expired(self, job_id: int) -> None:
+        """Помечает задачу как expired: файл по сроку хранения удалён.
+
+        Args:
+            job_id: Идентификатор задачи.
+        """
+        with self._lock, self._conn() as conn:
+            conn.execute(
+                "UPDATE jobs SET status='expired', error=NULL, stage='файл удалён"
+                " (истёк срок хранения)' WHERE id=?",
+                (job_id,),
+            )
+
+    def list_expired_jobs(self) -> list[Job]:
+        """Возвращает завершённые задачи, у которых истёк срок хранения.
+
+        Returns:
+            Список задач со статусом done и expires_at в прошлом
+            (старые задачи без expires_at не затрагиваются).
+        """
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE status='done' AND expires_at IS NOT NULL"
+                " AND expires_at <= ? ORDER BY id",
+                (_now(),),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def mark_error(self, job_id: int, error: str) -> None:
         """Помечает задачу ошибкой.
@@ -263,8 +347,9 @@ class Database:
     def requeue(self, job_id: int) -> None:
         """Возвращает задачу в очередь для повтора.
 
-        Повтор возможен только для задач в статусах error/cancelled;
-        остальные статусы игнорируются (см. SQL WHERE).
+        Повтор возможен для задач в статусах error/cancelled/expired
+        (истёкшую задачу можно скачать заново); остальные статусы
+        игнорируются (см. SQL WHERE).
 
         Args:
             job_id: Идентификатор задачи.
@@ -272,8 +357,8 @@ class Database:
         with self._lock, self._conn() as conn:
             conn.execute(
                 "UPDATE jobs SET status='queued', progress=0, stage='', error=NULL, "
-                "started_at=NULL, finished_at=NULL WHERE id=? "
-                "AND status IN ('error', 'cancelled')",
+                "started_at=NULL, finished_at=NULL, expires_at=NULL WHERE id=? "
+                "AND status IN ('error', 'cancelled', 'expired')",
                 (job_id,),
             )
 

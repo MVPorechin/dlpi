@@ -63,13 +63,20 @@ class Worker:
     # ------------------------------------------------------------ запуск
 
     def start(self) -> None:
-        """Запускает поток воркера. Повторные вызовы игнорируются."""
+        """Запускает поток воркера и поток очистки по срокам хранения.
+
+        Повторные вызовы игнорируются. Очистка вынесена в отдельный
+        поток: основной цикл воркера занят во время загрузки, а файл
+        должен удаляться точно по истечении срока.
+        """
         with self._lock:
             if self._started:
                 return
             self._started = True
         t = threading.Thread(target=self._loop, name="dlpi-worker", daemon=True)
         t.start()
+        t2 = threading.Thread(target=self._expiry_loop, name="dlpi-expiry", daemon=True)
+        t2.start()
         atexit.register(self._shutdown)
 
     def _shutdown(self) -> None:
@@ -119,6 +126,56 @@ class Worker:
             except Exception as exc:  # не роняем воркер
                 self.db.mark_error(job["id"], f"Внутренняя ошибка: {exc}")
                 self.progress.pop(job["id"], None)
+
+    # ------------------------------------------------------------ сроки хранения
+
+    def _expiry_loop(self) -> None:
+        """Цикл очистки: раз в минуту удаляет файлы с истёкшим сроком.
+
+        Ошибки глотаются, чтобы поток жил всё время работы сервиса.
+        """
+        while True:
+            time.sleep(60)
+            try:
+                self.sweep_expired()
+            except Exception:
+                pass
+
+    def sweep_expired(self) -> int:
+        """Удаляет файлы завершённых задач с истёкшим сроком хранения.
+
+        Для каждой такой задачи файл удаляется (только если он лежит
+        внутри каталога загрузок), а задача переводится в статус
+        expired — запись остаётся в истории.
+
+        Returns:
+            Количество обработанных задач.
+        """
+        removed = 0
+        for job in self.db.list_expired_jobs():
+            self._remove_file(job.get("filepath"))
+            self.db.mark_expired(job["id"])
+            removed += 1
+        return removed
+
+    def _remove_file(self, path: str | None) -> None:
+        """Безопасно удаляет один файл внутри каталога загрузок.
+
+        Путь разрешается через realpath и должен лежать в download_dir;
+        всё остальное (чужие каталоги, отсутствующие файлы) игнорируется.
+
+        Args:
+            path: Путь к файлу из записи задачи (может быть None).
+        """
+        if not path:
+            return
+        root = os.path.realpath(self.cfg["download_dir"])
+        real = os.path.realpath(path)
+        if real.startswith(root + os.sep) and os.path.isfile(real):
+            try:
+                os.remove(real)
+            except OSError:
+                pass
 
     # ------------------------------------------------------------ команда
 

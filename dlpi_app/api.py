@@ -23,7 +23,7 @@ from flask import (
     send_file,
 )
 
-from .db import Database, Job
+from .db import DEFAULT_RETENTION_HOURS, Database, Job
 from .mounts import find_disk_candidates
 from .worker import Worker
 
@@ -33,6 +33,10 @@ api_bp = Blueprint("api", __name__, url_prefix="/api")
 _VALID_MODES = ("video", "audio")
 _VALID_QUALITIES = ("480", "720", "1080", "best")
 _VALID_AUDIO_FORMATS = ("mp3", "best")
+
+# Границы срока хранения файла (часов).
+MIN_RETENTION_HOURS = 1
+MAX_RETENTION_HOURS = 48
 
 
 def _cfg() -> dict[str, Any]:
@@ -93,6 +97,8 @@ def _public_job(job: Job) -> dict[str, Any]:
         "created_at": job.get("created_at"),
         "started_at": job.get("started_at"),
         "finished_at": job.get("finished_at"),
+        "retention_hours": job.get("retention_hours"),
+        "expires_at": job.get("expires_at"),
         "live": _worker().progress.get(job["id"]),
     }
 
@@ -201,7 +207,8 @@ def api_add_job() -> Response | tuple[Response, int]:
     """Добавляет задачу в очередь.
 
     Ожидает JSON: ``url`` (обязательно, http/https), ``mode``
-    (video/audio), ``quality`` (для видео), ``audio_format`` (для аудио).
+    (video/audio), ``quality`` (для видео), ``audio_format`` (для аудио),
+    ``retention_hours`` (срок хранения файла в часах, 1–48, по умолчанию 24).
 
     Returns:
         201 и id задачи или ошибка 400/409.
@@ -220,6 +227,21 @@ def api_add_job() -> Response | tuple[Response, int]:
         return jsonify({"error": "Неверное качество"}), 400
     if mode == "audio" and audio_format not in _VALID_AUDIO_FORMATS:
         return jsonify({"error": "Неверный формат аудио"}), 400
+
+    # срок хранения: целое число часов от 1 до 48
+    retention = data.get("retention_hours", DEFAULT_RETENTION_HOURS)
+    if isinstance(retention, bool):
+        return jsonify({"error": "Срок хранения — целое число часов"}), 400
+    if not isinstance(retention, int):
+        try:
+            retention = int(retention)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Срок хранения — целое число часов"}), 400
+    if not (MIN_RETENTION_HOURS <= retention <= MAX_RETENTION_HOURS):
+        return jsonify(
+            {"error": f"Срок хранения — от {MIN_RETENTION_HOURS} до {MAX_RETENTION_HOURS} часов"}
+        ), 400
+
     if _db().has_active_url(url):
         return jsonify({"error": "Эта ссылка уже в очереди или скачивается"}), 409
 
@@ -228,6 +250,7 @@ def api_add_job() -> Response | tuple[Response, int]:
         mode,
         quality if mode == "video" else None,
         audio_format if mode == "audio" else None,
+        retention,
     )
     return jsonify({"id": job_id}), 201
 
@@ -268,7 +291,7 @@ def api_cancel_job(job_id: int) -> Response | tuple[Response, int]:
 
 @api_bp.post("/jobs/<int:job_id>/retry")
 def api_retry_job(job_id: int) -> Response | tuple[Response, int]:
-    """Ставит задачу обратно в очередь (только error/cancelled).
+    """Ставит задачу обратно в очередь (error/cancelled/expired).
 
     Args:
         job_id: Идентификатор задачи из URL.
@@ -279,9 +302,11 @@ def api_retry_job(job_id: int) -> Response | tuple[Response, int]:
     job = _db().get_job(job_id)
     if not job:
         abort(404)
+    if job["status"] not in ("error", "cancelled", "expired"):
+        return jsonify(
+            {"error": "Повторить можно только ошибочные, отменённые или истёкшие задачи"}
+        ), 409
     _db().requeue(job_id)
-    if (_db().get_job(job_id) or {}).get("status") != "queued":
-        return jsonify({"error": "Повторить можно только ошибочные или отменённые задачи"}), 409
     return jsonify({"ok": True})
 
 

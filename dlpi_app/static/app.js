@@ -16,6 +16,7 @@ const {
   Space,
   Button,
   Input,
+  InputNumber,
   Select,
   Form,
   Progress,
@@ -42,7 +43,12 @@ const STATUS = {
   done: { label: "готово", color: "success" },
   error: { label: "ошибка", color: "error" },
   cancelled: { label: "отменено", color: "warning" },
+  expired: { label: "срок истёк", color: "default" },
 };
+
+// Границы срока хранения (совпадают с проверкой на сервере).
+const MIN_RETENTION = 1;
+const MAX_RETENTION = 48;
 
 const MODE_OPTIONS = [
   { value: "video", label: "Видео" },
@@ -89,6 +95,18 @@ function fmtEta(sec) {
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
+function fmtUntil(expiresAt) {
+  if (!expiresAt) return "";
+  const end = new Date(String(expiresAt).replace(" ", "T"));
+  if (isNaN(end.getTime())) return "";
+  const diffMin = Math.round((end.getTime() - Date.now()) / 60000);
+  if (diffMin <= 0) return "файл удалится вот-вот";
+  if (diffMin < 60) return `файл удалится через ${diffMin} мин`;
+  const h = Math.floor(diffMin / 60);
+  const m = diffMin % 60;
+  return m ? `файл удалится через ${h} ч ${m} м` : `файл удалится через ${h} ч`;
+}
+
 function modeLabel(job) {
   if (job.mode === "video") {
     return job.quality === "best" ? "видео, без ограничений" : `видео ${job.quality}p`;
@@ -132,6 +150,10 @@ function JobCard({ job, onCancel, onRetry, onDelete }) {
     meta.push("ожидает очереди");
   } else if (job.status === "done") {
     if (job.filesize != null) meta.push(fmtBytes(job.filesize));
+    if (job.filename) meta.push(job.filename);
+    if (job.expires_at) meta.push(fmtUntil(job.expires_at));
+  } else if (job.status === "expired") {
+    meta.push("файл удалён автоматически (истёк срок хранения)");
     if (job.filename) meta.push(job.filename);
   }
 
@@ -186,11 +208,11 @@ function JobCard({ job, onCancel, onRetry, onDelete }) {
             Отменить
           <//>
         `}
-        ${(job.status === "error" || job.status === "cancelled") &&
+        ${["error", "cancelled", "expired"].includes(job.status) &&
         html`
           <${Button} size="small" icon=${html`<${Ic.RedoOutlined} />`}
                      onClick=${() => onRetry(job.id)}>
-            Повторить
+            ${job.status === "expired" ? "Скачать заново" : "Повторить"}
           <//>
         `}
         ${!isRunning &&
@@ -231,6 +253,7 @@ function AddJobForm({ onAdded }) {
           mode: values.mode,
           quality: values.quality,
           audio_format: values.audio_format,
+          retention_hours: values.retention_hours,
         }),
       });
       message.success("Задача добавлена в очередь");
@@ -252,7 +275,12 @@ function AddJobForm({ onAdded }) {
         form=${form}
         layout="vertical"
         onFinish=${onFinish}
-        initialValues=${{ mode: "video", quality: "720", audio_format: "mp3" }}
+        initialValues=${{
+          mode: "video",
+          quality: "720",
+          audio_format: "mp3",
+          retention_hours: 24,
+        }}
       >
         <${Form.Item} name="url" noStyle
            rules=${[{ required: true, message: "Введите ссылку" }]}>
@@ -260,6 +288,26 @@ function AddJobForm({ onAdded }) {
             placeholder="Ссылка: YouTube, VK, Rutube…"
             autoComplete="off"
             allowClear
+          />
+        <//>
+        <${Form.Item}
+          name="retention_hours"
+          label="Хранить готовый файл (часов)"
+          style=${{ marginTop: 12, marginBottom: 12 }}
+          rules=${[
+            {
+              type: "number",
+              min: MIN_RETENTION,
+              max: MAX_RETENTION,
+              message: `Срок хранения — от ${MIN_RETENTION} до ${MAX_RETENTION} часов`,
+            },
+          ]}
+        >
+          <${InputNumber}
+            min=${MIN_RETENTION}
+            max=${MAX_RETENTION}
+            precision=${0}
+            style=${{ width: 140 }}
           />
         <//>
         <${Space} wrap size=${8} style=${{ marginTop: 12 }}>
