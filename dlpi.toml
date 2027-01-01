@@ -1,0 +1,25 @@
+# Конфигурация DLPI.
+# На Raspberry Pi лежит в /etc/dlpi.toml (создаётся install.sh).
+
+# Адрес и порт веб-интерфейса
+listen = "0.0.0.0"
+port = 8080
+
+# Куда скачивать файлы (USB-диск). Будут подпапки video/ и audio/.
+download_dir = "/mnt/usb/downloads"
+
+# База данных очереди (лучше на SD-карте, она маленькая)
+db_path = "/var/lib/dlpi/jobs.db"
+
+# Авторизация: пусто = без пароля (только для локальной сети)
+username = ""
+password = ""
+
+# Встраивать метаданные в файлы (требуется ffmpeg)
+embed_metadata = true
+
+# Файл cookies.txt для видео с ограничениями (пусто = не использовать)
+cookies_file = ""
+
+# Путь к бинарнику yt-dlp (пусто = брать из venv рядом с приложением)
+yt_dlp_path = ""

@@ -1,0 +1,16 @@
+[Unit]
+Description=DLPI - загрузчик видео/аудио по ссылкам
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dietpi
+WorkingDirectory=/opt/dlpi
+Environment=DLPI_CONFIG=/etc/dlpi.toml
+ExecStart=/opt/dlpi/venv/bin/gunicorn -c /opt/dlpi/gunicorn.conf.py wsgi:app
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
