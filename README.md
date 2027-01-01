@@ -6,7 +6,8 @@
 
 ## Возможности
 
-- Веб-интерфейс (тёмная тема, без сборщиков и зависимостей)
+- Веб-интерфейс на React 18 + Ant Design 5 (тёмная тема; UMD-бандлы
+  раздаются локально, сборка не нужна)
 - Очередь: скачивание по одной задаче, задачи переживают перезагрузку
 - Каталог загрузок определяется автоматически по диску в `/mnt`
   (fstab/proc/mounts) и меняется через веб-интерфейс
@@ -21,7 +22,8 @@
 ## Стек
 
 Python 3.9+ · Flask 3 · gunicorn (1 воркер, 4 потока) · SQLite (WAL) ·
-yt-dlp через subprocess (легко обновлять отдельно)
+yt-dlp через subprocess (легко обновлять отдельно) ·
+React 18 + Ant Design 5 (UMD, без сборки)
 
 ## Установка на Raspberry Pi
 
@@ -117,6 +119,14 @@ python3 -m venv .venv
 .venv/bin/pytest tests/ -v    # интеграционные тесты (без сети, yt-dlp заглушка)
 ```
 
+Браузерная проверка фронтенда (опционально, нужен playwright):
+
+```bash
+.venv/bin/pip install playwright && .venv/bin/playwright install chromium
+# запустите сервис на 127.0.0.1:8123 (testdata/dlpi-dev.toml) и:
+.venv/bin/python tests/ui_check.py
+```
+
 Запуск локально с заглушкой:
 
 ```bash
@@ -133,10 +143,11 @@ dlpi_app/
   db.py          SQLite: очередь, история задач и настройки
   mounts.py      поиск дисков в /mnt по fstab/proc/mounts
   worker.py      фоновый воркер: subprocess yt-dlp, прогресс, отмена
-  templates/     веб-интерфейс
-  static/        CSS и JS
+  templates/     HTML-оболочка (точка монтирования React)
+  static/        app.js (React + Ant Design), style.css,
+                 vendor/ — UMD-бандлы React/ReactDOM/antd/icons/dayjs/htm
 wsgi.py          точка входа gunicorn
-tests/           pytest + заглушка yt-dlp
+tests/           pytest + заглушка yt-dlp + ui_check.py (playwright)
 install.sh       установка на Pi
 update-ytdlp.sh  безопасное обновление yt-dlp
 ```

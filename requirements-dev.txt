@@ -1,2 +1,5 @@
 pytest>=8.0
 ruff>=0.5
+# опционально: браузерная проверка фронтенда (tests/ui_check.py)
+# после установки также нужно: playwright install chromium
+playwright>=1.40

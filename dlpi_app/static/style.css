@@ -1,159 +1,21 @@
-:root {
-  --bg: #14161a;
-  --card: #1e2128;
-  --border: #2c313a;
-  --text: #e8eaf0;
-  --muted: #8b93a3;
-  --accent: #4f8cff;
-  --green: #3ecf8e;
-  --red: #ff6b6b;
-  --yellow: #ffc857;
-}
-
-* { box-sizing: border-box; }
+/* DLPI: минимальные доработки поверх темы Ant Design (dark).
+   Основные стили приходят из antd (CSS-in-JS), здесь только мелочи. */
 
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: 15px;
+  background: #141414;
 }
 
-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border);
+/* карточка задачи в списках */
+.job-card {
+  padding: 10px 2px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.job-card:last-child {
+  border-bottom: none;
 }
 
-header h1 { margin: 0; font-size: 20px; }
-
-.header-right { display: flex; align-items: center; gap: 10px; }
-
-main { max-width: 760px; margin: 0 auto; padding: 18px 14px 40px; }
-
-h2 { font-size: 15px; color: var(--muted); text-transform: uppercase;
-     letter-spacing: .05em; margin: 22px 0 10px; }
-
-.card {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px;
+/* длинный текст ошибки не должен ломать вёрстку */
+.ant-alert-message {
+  word-break: break-word;
 }
-
-form input[type="url"] {
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font-size: 15px;
-}
-form input[type="url"]:focus { outline: 1px solid var(--accent); }
-
-.row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-
-select {
-  padding: 9px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font-size: 14px;
-  flex: 1;
-  min-width: 140px;
-}
-
-.btn {
-  padding: 9px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--text);
-  font-size: 14px;
-  cursor: pointer;
-}
-.btn:hover { border-color: var(--accent); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.btn.primary:hover { filter: brightness(1.1); }
-.btn.small { padding: 5px 10px; font-size: 12px; }
-.btn:disabled { opacity: .5; cursor: default; }
-.btn.danger:hover { border-color: var(--red); color: var(--red); }
-
-.job {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px 14px;
-  margin-bottom: 10px;
-}
-
-.job-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.job-title { font-weight: 600; word-break: break-all; }
-.job-url { color: var(--muted); font-size: 12px; word-break: break-all; }
-
-.badge {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 10px;
-  white-space: nowrap;
-}
-.badge.queued    { background: #2a3140; color: #9fb3d9; }
-.badge.running   { background: #17324a; color: var(--accent); }
-.badge.done      { background: #14352a; color: var(--green); }
-.badge.error     { background: #3a1e22; color: var(--red); }
-.badge.cancelled { background: #33291a; color: var(--yellow); }
-
-.progress-wrap {
-  height: 8px;
-  background: var(--bg);
-  border-radius: 4px;
-  margin: 10px 0 6px;
-  overflow: hidden;
-}
-.progress-bar {
-  height: 100%;
-  background: var(--accent);
-  border-radius: 4px;
-  transition: width .4s;
-}
-.progress-bar.indeterminate {
-  width: 30% !important;
-  animation: slide 1.2s infinite ease-in-out;
-}
-@keyframes slide {
-  0%   { margin-left: -30%; }
-  100% { margin-left: 100%; }
-}
-
-.job-meta { display: flex; gap: 14px; flex-wrap: wrap;
-            color: var(--muted); font-size: 12.5px; }
-
-.job-actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
-
-.error-text { color: var(--red); font-size: 13px; margin-top: 8px;
-              word-break: break-all; }
-
-.muted { color: var(--muted); }
-.hidden { display: none !important; }
-
-/* панель настроек хранения */
-details summary { cursor: pointer; font-weight: 600; }
-.settings-row { display: flex; gap: 10px; flex-wrap: wrap;
-                align-items: baseline; margin: 12px 0 4px; }
-.settings-label { margin: 10px 0 6px; font-size: 13px; }
-.disk-btn { text-align: left; word-break: break-all; }
-#settingsBody input[type="text"] {
-  flex: 1; min-width: 200px; padding: 9px 12px; border-radius: 8px;
-  border: 1px solid var(--border); background: var(--bg);
-  color: var(--text); font-size: 14px;
-}
-#settingsBody input[type="text"]:focus { outline: 1px solid var(--accent); }
-
-footer { text-align: center; padding: 16px; font-size: 12px;
-         border-top: 1px solid var(--border); }
-code { background: var(--card); padding: 1px 5px; border-radius: 4px; }

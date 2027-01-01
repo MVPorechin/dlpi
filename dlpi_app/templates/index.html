@@ -5,65 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DLPI — загрузчик</title>
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/vendor/antd-reset.css">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
-  <h1>⬇ DLPI</h1>
-  <div class="header-right">
-    <span id="version" class="muted">yt-dlp: …</span>
-    <button id="updateBtn" class="btn small" title="Обновить yt-dlp (ждёт освобождения очереди)">обновить yt-dlp</button>
-  </div>
-</header>
+<div id="root"></div>
 
-<main>
-  <section class="card">
-    <form id="addForm">
-      <input type="url" id="url" placeholder="Ссылка: YouTube, VK, Rutube…" required autocomplete="off">
-      <div class="row">
-        <select id="mode">
-          <option value="video">Видео</option>
-          <option value="audio">Аудио</option>
-        </select>
-        <select id="quality">
-          <option value="720" selected>720p (рекомендуется)</option>
-          <option value="480">480p</option>
-          <option value="1080">1080p (может быть медленно)</option>
-          <option value="best">Без ограничений</option>
-        </select>
-        <select id="audioFormat" class="hidden">
-          <option value="mp3" selected>MP3 128k</option>
-          <option value="best">Оригинальный звук (без перекодирования)</option>
-        </select>
-        <button type="submit" class="btn primary">Скачать</button>
-      </div>
-      <div id="formError" class="error hidden"></div>
-    </form>
-  </section>
-
-  <section class="card">
-    <details id="settingsBox">
-      <summary>⚙ Настройки хранения</summary>
-      <div id="settingsBody" class="muted">загрузка…</div>
-    </details>
-  </section>
-
-  <section id="activeSection" class="hidden">
-    <h2>Сейчас и в очереди</h2>
-    <div id="activeList"></div>
-  </section>
-
-  <section>
-    <h2>История</h2>
-    <div id="historyList" class="muted">пока пусто</div>
-  </section>
-</main>
-
-<footer class="muted">
-  Файлы сохраняются на диск в папки <code>video/</code> и <code>audio/</code>.
-  Сервис рассчитан на локальную сеть.
-</footer>
-
+<!-- React 18 + Ant Design 5: UMD-бандлы раздаются локально (Pi в локальной сети) -->
+<script src="/static/vendor/react.production.min.js"></script>
+<script src="/static/vendor/react-dom.production.min.js"></script>
+<script src="/static/vendor/dayjs.min.js"></script>
+<script src="/static/vendor/antd.min.js"></script>
+<script src="/static/vendor/icons.umd.js"></script>
+<script src="/static/vendor/htm.umd.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
